@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>NEBULA DASH: Multiplayer</title>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;900&family=Rajdhani:wght@600&display=swap');
+
+        :root {
+            --neon-blue: #00f3ff;
+            --neon-pink: #ff00ff;
+            --bg-dark: #050510;
+        }
+
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: var(--bg-dark);
+            color: white;
+            font-family: 'Orbitron', sans-serif;
+            touch-action: none; /* Mobilde kaydırmayı engelle */
+            user-select: none;
+        }
+
+        /* --- MENÜ EKRANI --- */
+        #menu-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            background: radial-gradient(circle, #1a1a2e, #000);
+            z-index: 10;
+        }
+
+        h1 {
+            font-size: 40px;
+            background: linear-gradient(to right, var(--neon-blue), var(--neon-pink));
+            -webkit-background-clip: text;
+            color: transparent;
+            margin-bottom: 20px;
+            text-align: center;
+            text-shadow: 0 0 20px rgba(0, 243, 255, 0.5);
+        }
+
+        .btn {
+            background: rgba(255, 255, 255, 0.1);
+            border: 2px solid var(--neon-blue);
+            color: var(--neon-blue);
+            padding: 15px 40px;
+            font-size: 18px;
+            font-family: 'Orbitron', sans-serif;
+            margin: 10px;
+            cursor: pointer;
+            clip-path: polygon(10% 0, 100% 0, 100% 70%, 90% 100%, 0 100%, 0 30%);
+            transition: 0.2s;
+            width: 80%;
+            max-width: 300px;
+        }
+        .btn:active { transform: scale(0.95); background: var(--neon-blue); color: #000; }
+        
+        .input-box {
+            background: #000;
+            border: 1px solid #555;
+            color: white;
+            padding: 10px;
+            font-size: 20px;
+            text-align: center;
+            margin: 10px;
+            width: 60%;
+            font-family: monospace;
+            letter-spacing: 5px;
+        }
+
+        #status-msg { margin-top: 20px; font-size: 14px; color: #888; animation: pulse 1s infinite; }
+        @keyframes pulse { 0% { opacity: 0.5; } 100% { opacity: 1; } }
+
+        /* --- OYUN ALANI --- */
+        #game-canvas {
+            display: none;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* --- UI KATMANI --- */
+        #ui-layer {
+            display: none;
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+        }
+        
+        .score-box {
+            position: absolute; top: 20px;
+            font-size: 24px; font-weight: bold;
+            text-shadow: 2px 2px 0 #000;
+        }
+        #p1-score { left: 20px; color: var(--neon-blue); }
+        #p2-score { right: 20px; color: var(--neon-pink); }
+
+        #controls-hint {
+            position: absolute; bottom: 50px; width: 100%; text-align: center;
+            color: rgba(255,255,255,0.5); font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="menu-screen">
+    <h1>NEBULA DASH</h1>
+    
+    <div id="main-menu">
+        <button class="btn" onclick="hostGame()">YENİ ODA KUR</button>
+        <div style="margin:10px; color:#aaa;">- VEYA -</div>
+        <input type="text" id="join-id" class="input-box" placeholder="ODA KODU" maxlength="4">
+        <button class="btn" onclick="joinGame()">ODAYA KATIL</button>
+    </div>
+
+    <div id="lobby-screen" style="display:none; text-align:center;">
+        <h2 style="color:white;">LOBİ BEKLENİYOR</h2>
+        <p>Senin Oda Kodun:</p>
+        <div id="my-room-code" style="font-size:40px; color:var(--neon-pink); font-weight:bold; letter-spacing:10px;">...</div>
+        <p id="status-msg">Rakip Bekleniyor...</p>
+    </div>
+</div>
+
+<canvas id="game-canvas"></canvas>
+
+<div id="ui-layer">
+    <div id="p1-score">P1: 0</div>
+    <div id="p2-score">P2: 0</div>
+    <div id="controls-hint"><< EKRANA DOKUN VE SÜRÜKLE >></div>
+</div>
+
+<script>
+    /* --- OYUN KONFİGÜRASYONU --- */
+    const ASSETS = {
+        // Pollinations AI ile dinamik görsel üretimi
+        bg: "https://image.pollinations.ai/prompt/cyberpunk%20neon%20city%20tunnel%20speed%20motion%20blur%20dark?width=720&height=1280&nologo=true",
+        ship1: "https://image.pollinations.ai/prompt/blue%20sci-fi%20spaceship%20top%20view%20transparent%20background%20pixel%20art?width=100&height=100&nologo=true",
+        ship2: "https://image.pollinations.ai/prompt/pink%20racer%20spaceship%20top%20view%20transparent%20background%20pixel%20art?width=100&height=100&nologo=true",
+        rock: "https://image.pollinations.ai/prompt/floating%20asteroid%20rock%20transparent%20background?width=80&height=80&nologo=true"
+    };
+
+    // Görselleri Yükle
+    const imgs = {};
+    for(let k in ASSETS) { imgs[k] = new Image(); imgs[k].src = ASSETS[k]; }
+
+    // Oyun Durumu
+    const STATE = {
+        myId: null,
+        conn: null, // P2P Bağlantısı
+        isHost: false,
+        gameActive: false,
+        score: 0,
+        opponentScore: 0,
+        speed: 5,
+        // Oyuncular
+        me: { x: 0.5, dead: false }, // X pozisyonu 0.0 ile 1.0 arası (ekran yüzdesi)
+        opp: { x: 0.5, dead: false },
+        obstacles: []
+    };
+
+    /* --- PEERJS BAĞLANTI MANTIĞI --- */
+    const peer = new Peer(generateId(), { debug: 1 }); // Rastgele 4 haneli ID üret
+
+    function generateId() {
+        return Math.floor(1000 + Math.random() * 9000).toString();
+    }
+
+    peer.on('open', (id) => {
+        STATE.myId = id;
+        console.log("My Peer ID:", id);
+    });
+
+    peer.on('connection', (conn) => {
+        // Biri bana bağlandı (Ben HOST'um)
+        handleConnection(conn);
+        STATE.isHost = true;
+    });
+
+    function hostGame() {
+        document.getElementById('main-menu').style.display = 'none';
+        document.getElementById('lobby-screen').style.display = 'block';
+        document.getElementById('my-room-code').innerText = STATE.myId;
+    }
+
+    function joinGame() {
+        const hostId = document.getElementById('join-id').value;
+        if(hostId.length !== 4) return alert("Geçerli bir 4 haneli kod girin!");
+        
+        document.getElementById('main-menu').style.display = 'none';
+        document.getElementById('status-msg').innerText = "Bağlanılıyor...";
+        document.getElementById('lobby-screen').style.display = 'block';
+        document.getElementById('my-room-code').innerText = hostId;
+
+        const conn = peer.connect(hostId);
+        handleConnection(conn);
+    }
+
+    function handleConnection(conn) {
+        STATE.conn = conn;
+        
+        conn.on('open', () => {
+            document.getElementById('status-msg').innerText = "BAĞLANDI! OYUN BAŞLIYOR...";
+            document.getElementById('status-msg').style.color = "#0f0";
+            
+            // Veri alışverişi dinleyicisi
+            conn.on('data', (data) => {
+                if(data.type === 'update') {
+                    // Rakibin konumu güncelle
+                    STATE.opp.x = data.x;
+                    STATE.opponentScore = data.score;
+                    if(data.dead) STATE.opp.dead = true;
+                }
+                if(data.type === 'start') {
+                    startGame();
+                }
+                // Host, engelleri üretip gönderir
+                if(!STATE.isHost && data.type === 'obstacles') {
+                    STATE.obstacles = data.list;
+                }
+            });
+
+            // 1 saniye sonra oyunu başlat
+            if(STATE.isHost) {
+                setTimeout(() => {
+                    conn.send({ type: 'start' });
+                    startGame();
+                }, 1000);
+            }
+        });
+    }
+
+    /* --- OYUN MOTORU --- */
+    const canvas = document.getElementById('game-canvas');
+    const ctx = canvas.getContext('2d');
+    let frameId;
+
+    function startGame() {
+        document.getElementById('menu-screen').style.display = 'none';
+        canvas.style.display = 'block';
+        document.getElementById('ui-layer').style.display = 'block';
+        
+        // Canvas Boyutlandır
+        resize();
+        window.addEventListener('resize', resize);
+        
+        // Kontroller
+        canvas.addEventListener('touchmove', handleInput);
+        canvas.addEventListener('mousemove', handleInput);
+
+        STATE.gameActive = true;
+        gameLoop();
+    }
+
+    function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+    }
+
+    function handleInput(e) {
+        if(!STATE.gameActive || STATE.me.dead) return;
+        e.preventDefault();
+        
+        let clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        // X pozisyonunu 0-1 arasına oranla
+        STATE.me.x = clientX / canvas.width;
+        
+        // Veriyi gönder
+        if(STATE.conn) {
+            STATE.conn.send({
+                type: 'update',
+                x: STATE.me.x,
+                score: Math.floor(STATE.score),
+                dead: STATE.me.dead
+            });
+        }
+    }
+
+    function gameLoop() {
+        if(!STATE.gameActive) return;
+
+        update();
+        draw();
+        
+        frameId = requestAnimationFrame(gameLoop);
+    }
+
+    function update() {
+        if(STATE.me.dead) return;
+
+        STATE.score += 0.1;
+        STATE.speed += 0.001; // Giderek hızlan
+
+        // --- HOST Mantığı: Engel Üretimi ---
+        if(STATE.isHost) {
+            // %2 şansla yeni engel
+            if(Math.random() < 0.02) {
+                STATE.obstacles.push({
+                    x: Math.random(), // 0-1 arası yatay konum
+                    y: -0.1 // Ekranın üstünden başla
+                });
+                // Müşteriye (Client) engelleri gönder
+                if(STATE.conn) STATE.conn.send({ type: 'obstacles', list: STATE.obstacles });
+            }
+        }
+
+        // Engelleri hareket ettir
+        for(let i = STATE.obstacles.length - 1; i >= 0; i--) {
+            let obs = STATE.obstacles[i];
+            obs.y += (STATE.speed / 1000); // Hıza göre aşağı in
+
+            // Çarpışma Kontrolü
+            // Gemi genişliği ~ %10
+            let myShipX = STATE.me.x;
+            let myShipY = 0.8; // Gemi hep altta
+            
+            // Basit mesafe kontrolü
+            if(Math.abs(obs.x - myShipX) < 0.1 && Math.abs(obs.y - myShipY) < 0.05) {
+                STATE.me.dead = true;
+                if(STATE.conn) STATE.conn.send({ type: 'update', x: STATE.me.x, score: STATE.score, dead: true });
+                alert("ÇARPTIN! Skor: " + Math.floor(STATE.score));
+            }
+
+            // Ekrandan çıktı mı?
+            if(obs.y > 1.2) STATE.obstacles.splice(i, 1);
+        }
+    }
+
+    function draw() {
+        // Arka Plan
+        ctx.drawImage(imgs.bg, 0, 0, canvas.width, canvas.height);
+
+        // Puanlar
+        document.getElementById('p1-score').innerText = "BEN: " + Math.floor(STATE.score);
+        document.getElementById('p2-score').innerText = "RAKİP: " + Math.floor(STATE.opponentScore);
+
+        // Gemiler
+        let shipW = canvas.width * 0.15;
+        let shipH = shipW;
+        
+        // Benim Gemim (Mavi)
+        if(!STATE.me.dead) {
+            ctx.globalAlpha = 1;
+            ctx.drawImage(imgs.ship1, (STATE.me.x * canvas.width) - shipW/2, canvas.height * 0.8, shipW, shipH);
+        }
+
+        // Rakip Gemisi (Pembe - Yarı Saydam "Hayalet" Modu)
+        if(!STATE.opp.dead) {
+            ctx.globalAlpha = 0.6;
+            ctx.drawImage(imgs.ship2, (STATE.opp.x * canvas.width) - shipW/2, canvas.height * 0.8, shipW, shipH);
+        }
+        ctx.globalAlpha = 1;
+
+        // Engeller
+        let rockSize = canvas.width * 0.1;
+        for(let obs of STATE.obstacles) {
+            ctx.drawImage(imgs.rock, (obs.x * canvas.width) - rockSize/2, obs.y * canvas.height, rockSize, rockSize);
+        }
+    }
+
+</script>
+</body>
+</html>
